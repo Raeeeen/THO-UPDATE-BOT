@@ -1,0 +1,30 @@
+services:
+  - type: worker
+    name: yirenzhixia-news-translator
+    runtime: docker
+    plan: 0.5c-512mb
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    disk:
+      name: newsbot-state
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: DISCORD_BOT_TOKEN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODELS
+        value: gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite
+      - key: NEWS_TARGET_LANGUAGE
+        value: English
+      - key: NEWS_POLL_MINUTES
+        value: "5"
+      - key: NEWS_POST_LATEST_ON_START
+        value: "true"
+      - key: NEWS_TAG_IDS
+        value: 135861,135840,135862,144555
+      - key: NEWS_STATE_FILE
+        value: /data/bot_state.properties
+      - key: STATE_FILE
+        value: /data/last_seen.txt

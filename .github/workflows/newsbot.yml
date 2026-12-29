@@ -41,8 +41,12 @@ jobs:
         shell: bash
         env:
           STATE_FILE: .state/last_seen.txt
+          NEWS_STATE_FILE: .state/bot_state.properties
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          # Optional legacy single-server fallback.
           DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
+          # For multiple servers, configure this as a repository Actions variable.
+          DISCORD_CHANNEL_MAP: ${{ vars.DISCORD_CHANNEL_MAP }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODELS: gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite
           NEWS_TARGET_LANGUAGE: English

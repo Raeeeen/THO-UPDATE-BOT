@@ -14,11 +14,9 @@ import net.dv8tion.jda.api.interactions.commands.OptionType;
 public final class SelectChannelListener extends ListenerAdapter {
     private static final String COMMAND_NAME = "selectchannel";
     private final BotState state;
-    private final DiscordPublisher publisher;
 
-    public SelectChannelListener(BotState state, DiscordPublisher publisher) {
+    public SelectChannelListener(BotState state) {
         this.state = state;
-        this.publisher = publisher;
     }
 
     public static void register(JDA jda) {
@@ -62,11 +60,11 @@ public final class SelectChannelListener extends ListenerAdapter {
         }
 
         try {
-            state.setChannelId(channel.getId());
-            publisher.setChannelId(channel.getId());
-            event.reply("Announcement channel set to " + channel.getAsMention() + ".")
+            state.setChannelId(event.getGuild().getId(), channel.getId());
+            event.reply("Announcements for this server will be posted in " + channel.getAsMention() + ".")
                     .setEphemeral(true).queue();
-            System.out.println("Announcement channel selected: " + channel.getId());
+            System.out.println("Announcement channel selected for guild " + event.getGuild().getId()
+                    + ": " + channel.getId());
         } catch (Exception e) {
             event.reply("I couldn't save that channel. Check that the bot can write its state file.")
                     .setEphemeral(true).queue();

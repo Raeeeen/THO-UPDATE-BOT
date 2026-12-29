@@ -2,15 +2,18 @@ package com.yrzx.newsbot;
 
 import net.dv8tion.jda.api.EmbedBuilder;
 import net.dv8tion.jda.api.JDA;
+import net.dv8tion.jda.api.Permission;
 import net.dv8tion.jda.api.entities.MessageEmbed;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 
 import java.awt.Color;
+import java.io.IOException;
 import java.time.DateTimeException;
 import java.time.LocalDateTime;
 import java.time.Month;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -36,26 +39,21 @@ public final class DiscordPublisher {
             Map.entry("nov", Month.NOVEMBER), Map.entry("dec", Month.DECEMBER)
     );
     private final JDA jda;
-    private volatile String channelId;
+    private final BotState state;
+    private final Map<String, String> configuredChannels;
 
-    public DiscordPublisher(JDA jda, String channelId) {
+    public DiscordPublisher(JDA jda, BotState state, Map<String, String> configuredChannels) {
         this.jda = jda;
-        this.channelId = channelId;
+        this.state = state;
+        this.configuredChannels = new LinkedHashMap<>(configuredChannels);
     }
 
-    public void setChannelId(String channelId) {
-        this.channelId = channelId;
+    public void ensureDestinationsConfigured() throws IOException {
+        resolveDestinationChannels();
     }
 
-    public void publish(NewsArticle article, ArticleDetail detail, String translatedText) {
-        String selectedChannelId = channelId;
-        if (selectedChannelId == null || selectedChannelId.isBlank()) {
-            throw new IllegalStateException("No announcement channel is configured. Run /selectchannel in your Discord server.");
-        }
-        TextChannel channel = jda.getTextChannelById(selectedChannelId);
-        if (channel == null) {
-            throw new IllegalStateException("Discord channel " + selectedChannelId + " is unavailable. Check the ID and bot permissions.");
-        }
+    public void publish(NewsArticle article, ArticleDetail detail, String translatedText) throws IOException {
+        List<TextChannel> channels = resolveDestinationChannels();
 
         TranslationParts translation = splitHeadline(localizeDateTimes(translatedText), article.title());
         List<String> bodyChunks = split(translation.body(), MAX_DESCRIPTION_LENGTH);
@@ -106,10 +104,36 @@ public final class DiscordPublisher {
             }
         }
 
-        for (int start = 0; start < embeds.size(); start += MAX_EMBEDS_PER_MESSAGE) {
-            int end = Math.min(start + MAX_EMBEDS_PER_MESSAGE, embeds.size());
-            channel.sendMessageEmbeds(embeds.subList(start, end)).complete();
+        for (TextChannel channel : channels) {
+            for (int start = 0; start < embeds.size(); start += MAX_EMBEDS_PER_MESSAGE) {
+                int end = Math.min(start + MAX_EMBEDS_PER_MESSAGE, embeds.size());
+                channel.sendMessageEmbeds(embeds.subList(start, end)).complete();
+            }
         }
+    }
+
+    private List<TextChannel> resolveDestinationChannels() throws IOException {
+        Map<String, String> routes = new LinkedHashMap<>(configuredChannels);
+        routes.putAll(state.channelIds());
+        if (routes.isEmpty()) {
+            throw new IllegalStateException("No announcement channels are configured. Run /selectchannel in each server, "
+                    + "or set DISCORD_CHANNEL_MAP for one-shot GitHub Actions runs.");
+        }
+
+        List<TextChannel> channels = new ArrayList<>();
+        for (Map.Entry<String, String> route : routes.entrySet()) {
+            TextChannel channel = jda.getTextChannelById(route.getValue());
+            if (channel == null || !channel.getGuild().getId().equals(route.getKey())) {
+                throw new IllegalStateException("Configured channel " + route.getValue()
+                        + " is not available in Discord server " + route.getKey() + ".");
+            }
+            if (!channel.getGuild().getSelfMember().hasPermission(channel, Permission.VIEW_CHANNEL, Permission.MESSAGE_SEND)) {
+                throw new IllegalStateException("The bot needs View Channel and Send Messages permission in "
+                        + channel.getAsMention() + ".");
+            }
+            channels.add(channel);
+        }
+        return channels;
     }
 
     private static TranslationParts splitHeadline(String text, String sourceTitle) {

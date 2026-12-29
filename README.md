@@ -1,11 +1,12 @@
 # Yiren Zhixia News Translator
 
-A Java 17 Discord bot that checks the official [Yiren Zhixia news page](https://yirenzhixia.qq.com/web202611/news.html), translates the newest article into English with Gemini, and posts it to a selected Discord text channel.
+A Java 17 Discord bot that checks the official [Yiren Zhixia news page](https://yirenzhixia.qq.com/web202611/news.html), translates the newest article into English with Gemini, and posts it to a selected text channel in each configured Discord server.
 
 ## Features
 
 - Local mode polls on a schedule every 5 minutes by default.
 - GitHub Actions can run the bot as a one-shot check every 5 minutes.
+- `/selectchannel` stores a separate announcement channel for each Discord server the bot is in.
 - Only the newest card is checked; the bot does not backfill older cards.
 - Article images are sent to Gemini for OCR and translation. Discord posts use embeds with spaced paragraphs, images, detected video links, and a translated headline.
 - Exact announcement date-times are converted to Discord timestamps. The source time is assumed to be Asia/Shanghai; Discord displays it in each reader's local timezone.
@@ -24,17 +25,18 @@ Copy `.env.example` to `.env`, then fill in the credentials:
 | Variable | Required | Description |
 | --- | --- | --- |
 | `DISCORD_BOT_TOKEN` | Yes | Bot token from Discord Developer Portal -> Bot. |
-| `DISCORD_CHANNEL_ID` | For GitHub Actions | Target text channel ID. Locally, leave blank and choose a channel with `/selectchannel`. |
+| `DISCORD_CHANNEL_ID` | No | Optional legacy single-server fallback. Usually leave blank and use `/selectchannel` locally or `DISCORD_CHANNEL_MAP` in Actions. |
+| `DISCORD_CHANNEL_MAP` | For multi-server GitHub Actions | Semicolon-separated server/channel pairs: `guildId=channelId;guildId=channelId`. |
 | `GEMINI_API_KEY` | Yes | Gemini API key. |
 | `GEMINI_MODELS` | No | Ordered fallback list; defaults to `gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite`. |
 | `NEWS_TARGET_LANGUAGE` | No | Translation language; defaults to `English`. |
 | `NEWS_POLL_MINUTES` | No | Local scheduled polling interval; defaults to `5`. |
 | `NEWS_POST_LATEST_ON_START` | No | Posts the current latest item when no prior local state exists; defaults to `true`. |
 | `NEWS_TAG_IDS` | No | News categories to poll; defaults to the site's four latest-feed categories. |
-| `NEWS_STATE_FILE` | No | `state.properties` path for the locally selected channel; defaults to `state.properties`. |
+| `NEWS_STATE_FILE` | No | `state.properties` path for per-server `/selectchannel` selections; defaults to `state.properties`. |
 | `STATE_FILE` | No | Deduplication file; defaults to `.state/last_seen.txt`. |
 
-The bot needs **View Channel** and **Send Messages** permissions. After starting locally, use `/selectchannel channel:#your-channel`; the command is restricted to members with **Manage Server** permission. No message-content intent is needed.
+The bot needs **View Channel** and **Send Messages** permissions in each destination. After starting locally, use `/selectchannel channel:#your-channel` in every server where you want announcements; each server's selection is saved separately. The command is restricted to members with **Manage Server** permission. No message-content intent is needed.
 
 ## Run locally
 
@@ -53,6 +55,19 @@ java -jar .\target\news-translator-bot-1.0.0.jar --once
 
 The default mode keeps polling until you stop it with **Ctrl+C**. If Maven is not on `PATH`, invoke `mvn.cmd` from your Maven `bin` directory. Make sure `JAVA_HOME` points to the root of a JDK 17 installation (not its `bin` directory).
 
+## Deploy to Render
+
+This bot should run on Render as a **Background Worker**, not a Cron Job: it must stay online to receive `/selectchannel` interactions and run the existing five-minute scheduler. The root [`render.yaml`](render.yaml) and [`Dockerfile`](Dockerfile) configure the service and a persistent disk mounted at `/data`.
+
+1. Push the project to a GitHub repository.
+2. In Render, create a **Blueprint** and connect that repository.
+3. Provide `DISCORD_BOT_TOKEN` and `GEMINI_API_KEY` when Render prompts for the values.
+4. Wait for the worker to start, then use `/selectchannel channel:#your-channel` once in each Discord server.
+
+No channel ID needs to be entered in Render. Each `/selectchannel` choice is stored per server in `/data/bot_state.properties`; the last-posted item is stored in `/data/last_seen.txt`. The persistent disk keeps both files across restarts and deploys. Render persistent disks require a paid service plan. The first deployment can post the currently latest item because `NEWS_POST_LATEST_ON_START` is `true`.
+
+If you deploy the always-on Render worker, disable the scheduled GitHub Actions workflow below to avoid two bot instances posting the same update.
+
 ## GitHub Actions
 
 [`.github/workflows/newsbot.yml`](.github/workflows/newsbot.yml) runs `--once` on a five-minute cron and supports manual runs from **Actions -> News bot poll -> Run workflow**. Push the workflow to the repository's default branch to enable the schedule.
@@ -60,10 +75,16 @@ The default mode keeps polling until you stop it with **Ctrl+C**. If Maven is no
 Add these repository secrets at **Settings -> Secrets and variables -> Actions -> New repository secret**:
 
 - `DISCORD_BOT_TOKEN`
-- `DISCORD_CHANNEL_ID`
 - `GEMINI_API_KEY`
 
-The workflow maps these values from `secrets.*`; no credential values are hardcoded in the workflow. `DISCORD_CHANNEL_ID` is required in Actions because the workflow cannot use a channel selection saved on your local machine. The workflow sets `STATE_FILE=.state/last_seen.txt` and restores/saves `.state` with the GitHub Actions cache. If the cache is ever evicted, the first run without state may post the current latest item again.
+For announcements in multiple servers, add a repository variable at **Settings -> Secrets and variables -> Actions -> Variables -> New repository variable**:
+
+- Name: `DISCORD_CHANNEL_MAP`
+- Value: `guildId=channelId;guildId=channelId` (replace each placeholder with the IDs for every server/channel pair)
+
+Enable Discord Developer Mode to copy a server ID by right-clicking the server icon and a channel ID by right-clicking the channel. Channel IDs are not secret, so the map can be a repository variable. The optional legacy `DISCORD_CHANNEL_ID` secret still works for a single server.
+
+The workflow maps the bot token and Gemini key from `secrets.*`; no credential values are hardcoded in the workflow. One-shot Actions runs cannot receive `/selectchannel` interactions, so configure `DISCORD_CHANNEL_MAP` there instead of relying on a local selection. The workflow sets `STATE_FILE=.state/last_seen.txt` and `NEWS_STATE_FILE=.state/bot_state.properties`, then restores/saves `.state` with the Actions cache. If the cache is evicted, the first run without deduplication state may post the current latest item again.
 
 ## Keep credentials private
 

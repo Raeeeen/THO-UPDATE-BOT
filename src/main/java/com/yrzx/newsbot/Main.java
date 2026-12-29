@@ -3,10 +3,13 @@ package com.yrzx.newsbot;
 import io.github.cdimascio.dotenv.Dotenv;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.JDABuilder;
+import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -18,7 +21,8 @@ public final class Main {
         boolean once = Arrays.asList(args).contains("--once");
         Dotenv env = Dotenv.configure().ignoreIfMissing().load();
         String token = required(env, "DISCORD_BOT_TOKEN");
-        String channelId = envValue(env, "DISCORD_CHANNEL_ID", "").trim();
+        String legacyChannelId = envValue(env, "DISCORD_CHANNEL_ID", "").trim();
+        Map<String, String> configuredChannels = parseChannelMap(envValue(env, "DISCORD_CHANNEL_MAP", ""));
         String geminiKey = required(env, "GEMINI_API_KEY");
         String modelList = envValue(env, "GEMINI_MODELS",
                 envValue(env, "GEMINI_MODEL", "gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite"));
@@ -28,7 +32,6 @@ public final class Main {
         boolean postLatestOnStart = Boolean.parseBoolean(envValue(env, "NEWS_POST_LATEST_ON_START", "true"));
         BotState state = new BotState(Path.of(envValue(env, "NEWS_STATE_FILE", "state.properties")));
         LastSeenState lastSeen = new LastSeenState(Path.of(envValue(env, "STATE_FILE", ".state/last_seen.txt")));
-        channelId = state.channelId(channelId);
 
         JDA jda = JDABuilder.createLight(token).build();
         try {
@@ -37,9 +40,18 @@ public final class Main {
             jda.shutdownNow();
             throw e;
         }
+        migrateLegacyChannelSelection(jda, state);
+        if (!legacyChannelId.isBlank()) {
+            TextChannel legacyChannel = jda.getTextChannelById(legacyChannelId);
+            if (legacyChannel != null) {
+                configuredChannels.putIfAbsent(legacyChannel.getGuild().getId(), legacyChannelId);
+            } else {
+                System.err.println("DISCORD_CHANNEL_ID does not identify a channel visible to this bot; ignoring it.");
+            }
+        }
         NewsSiteClient site = new NewsSiteClient(tagIds);
         GeminiTranslator translator = new GeminiTranslator(geminiKey, modelList, language);
-        DiscordPublisher publisher = new DiscordPublisher(jda, channelId);
+        DiscordPublisher publisher = new DiscordPublisher(jda, state, configuredChannels);
         if (once) {
             try {
                 checkForLatest(site, translator, publisher, state, lastSeen, postLatestOnStart);
@@ -50,7 +62,7 @@ public final class Main {
             return;
         }
 
-        jda.addEventListener(new SelectChannelListener(state, publisher));
+        jda.addEventListener(new SelectChannelListener(state));
         SelectChannelListener.register(jda);
         ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "news-poller");
@@ -98,6 +110,7 @@ public final class Main {
             return;
         }
 
+        publisher.ensureDestinationsConfigured();
         System.out.println("New latest item found: " + latest.title() + " (" + latest.id() + ")");
         ArticleDetail detail = site.fetchArticle(latest);
         String translation = translator.translate(latest, detail);
@@ -117,6 +130,29 @@ public final class Main {
         String processValue = System.getenv(key);
         if (processValue != null) return processValue;
         return env.get(key, fallback);
+    }
+
+    private static Map<String, String> parseChannelMap(String value) {
+        Map<String, String> channels = new LinkedHashMap<>();
+        if (value == null || value.isBlank()) return channels;
+        for (String mapping : value.split("[;,\\r\\n]")) {
+            if (mapping.isBlank()) continue;
+            String[] parts = mapping.trim().split("=", 2);
+            if (parts.length != 2 || parts[0].isBlank() || parts[1].isBlank()) {
+                throw new IllegalArgumentException("DISCORD_CHANNEL_MAP entries must use guildId=channelId format.");
+            }
+            channels.put(parts[0].trim(), parts[1].trim());
+        }
+        return channels;
+    }
+
+    private static void migrateLegacyChannelSelection(JDA jda, BotState state) throws IOException {
+        String legacyChannelId = state.legacyChannelId();
+        if (legacyChannelId.isBlank()) return;
+        TextChannel channel = jda.getTextChannelById(legacyChannelId);
+        if (channel != null && !state.channelIds().containsKey(channel.getGuild().getId())) {
+            state.setChannelId(channel.getGuild().getId(), channel.getId());
+        }
     }
 
     private static long positiveLong(String value, String key) {
