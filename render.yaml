@@ -1,18 +1,17 @@
 services:
-  - type: worker
+  - type: web
     name: yirenzhixia-news-translator
     runtime: docker
-    plan: 0.5c-512mb
+    plan: free
     region: singapore
     dockerfilePath: ./Dockerfile
-    disk:
-      name: newsbot-state
-      mountPath: /data
-      sizeGB: 1
+    healthCheckPath: /health
     envVars:
       - key: DISCORD_BOT_TOKEN
         sync: false
       - key: GEMINI_API_KEY
+        sync: false
+      - key: DISCORD_CHANNEL_MAP
         sync: false
       - key: GEMINI_MODELS
         value: gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite

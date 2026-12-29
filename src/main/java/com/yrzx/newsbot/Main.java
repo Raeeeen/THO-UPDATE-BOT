@@ -1,15 +1,22 @@
 package com.yrzx.newsbot;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import io.github.cdimascio.dotenv.Dotenv;
 import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.JDABuilder;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -19,6 +26,11 @@ public final class Main {
 
     public static void main(String[] args) throws Exception {
         boolean once = Arrays.asList(args).contains("--once");
+        HealthServer healthServer = once ? null : startHealthServer();
+        if (healthServer != null) {
+            Runtime.getRuntime().addShutdownHook(new Thread(healthServer::stop, "health-server-shutdown"));
+        }
+
         Dotenv env = Dotenv.configure().ignoreIfMissing().load();
         String token = required(env, "DISCORD_BOT_TOKEN");
         String legacyChannelId = envValue(env, "DISCORD_CHANNEL_ID", "").trim();
@@ -30,8 +42,10 @@ public final class Main {
         String tagIds = envValue(env, "NEWS_TAG_IDS", "135861,135840,135862,144555");
         long pollMinutes = positiveLong(envValue(env, "NEWS_POLL_MINUTES", "5"), "NEWS_POLL_MINUTES");
         boolean postLatestOnStart = Boolean.parseBoolean(envValue(env, "NEWS_POST_LATEST_ON_START", "true"));
-        BotState state = new BotState(Path.of(envValue(env, "NEWS_STATE_FILE", "state.properties")));
-        LastSeenState lastSeen = new LastSeenState(Path.of(envValue(env, "STATE_FILE", ".state/last_seen.txt")));
+        Path botStatePath = writableStatePath(envValue(env, "NEWS_STATE_FILE", "state.properties"), "bot_state.properties");
+        Path lastSeenPath = writableStatePath(envValue(env, "STATE_FILE", ".state/last_seen.txt"), "last_seen.txt");
+        BotState state = new BotState(botStatePath);
+        LastSeenState lastSeen = new LastSeenState(lastSeenPath);
 
         JDA jda = JDABuilder.createLight(token).build();
         try {
@@ -146,6 +160,107 @@ public final class Main {
         return channels;
     }
 
+    private static Path writableStatePath(String configuredValue, String fallbackFileName) {
+        Path configured = configuredValue == null || configuredValue.isBlank()
+                ? Path.of(".state", fallbackFileName)
+                : Path.of(configuredValue.trim());
+        if (canWriteStateAt(configured)) return configured;
+
+        Path localFallback = Path.of(".state", fallbackFileName);
+        if (canWriteStateAt(localFallback)) {
+            System.err.println("State path " + configured + " is unavailable; using " + localFallback + ".");
+            return localFallback;
+        }
+
+        Path tempFallback = Path.of(System.getProperty("java.io.tmpdir"), "yrzx-newsbot", fallbackFileName);
+        if (canWriteStateAt(tempFallback)) {
+            System.err.println("State path " + configured + " is unavailable; using " + tempFallback + ".");
+            return tempFallback;
+        }
+        throw new IllegalStateException("No writable state path is available for " + fallbackFileName + ".");
+    }
+
+    private static boolean canWriteStateAt(Path file) {
+        Path absolute = file.toAbsolutePath().normalize();
+        Path dataMount = Path.of("/data").toAbsolutePath().normalize();
+        if (absolute.startsWith(dataMount) && !Files.isDirectory(dataMount)) return false;
+
+        Path parent = absolute.getParent();
+        if (parent == null) return false;
+        try {
+            Files.createDirectories(parent);
+            if (!Files.isDirectory(parent) || !Files.isWritable(parent)) return false;
+            if (Files.exists(absolute) && (!Files.isRegularFile(absolute) || !Files.isWritable(absolute))) return false;
+            Path probe = Files.createTempFile(parent, ".newsbot-write-check-", ".tmp");
+            Files.deleteIfExists(probe);
+            return true;
+        } catch (IOException | SecurityException e) {
+            return false;
+        }
+    }
+
+    private static HealthServer startHealthServer() throws IOException {
+        int port = configuredPort();
+        HttpServer server = HttpServer.create(new InetSocketAddress("0.0.0.0", port), 0);
+        ExecutorService executor = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "render-health-http");
+            thread.setDaemon(true);
+            return thread;
+        });
+        server.setExecutor(executor);
+        server.createContext("/", Main::handleHealthRequest);
+        server.start();
+        System.out.println("HTTP health server listening on 0.0.0.0:" + port);
+        return new HealthServer(server, executor);
+    }
+
+    private static int configuredPort() {
+        String value = System.getenv("PORT");
+        if (value == null || value.isBlank()) return 10000;
+        try {
+            int port = Integer.parseInt(value.trim());
+            if (port < 1 || port > 65535) throw new NumberFormatException("out of range");
+            return port;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("PORT must be an integer from 1 to 65535.", e);
+        }
+    }
+
+    private static void handleHealthRequest(HttpExchange exchange) throws IOException {
+        String path = exchange.getRequestURI().getPath();
+        String method = exchange.getRequestMethod();
+        boolean supportedPath = "/".equals(path) || "/health".equals(path);
+        boolean head = "HEAD".equalsIgnoreCase(method);
+        boolean get = "GET".equalsIgnoreCase(method);
+
+        if (!supportedPath) {
+            sendPlainText(exchange, 404, "not found", head);
+            return;
+        }
+        if (!get && !head) {
+            exchange.getResponseHeaders().set("Allow", "GET, HEAD");
+            sendPlainText(exchange, 405, "method not allowed", false);
+            return;
+        }
+        sendPlainText(exchange, 200, "ok", head);
+    }
+
+    private static void sendPlainText(HttpExchange exchange, int status, String body, boolean head) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        try {
+            exchange.sendResponseHeaders(status, head ? -1 : bytes.length);
+            if (!head) {
+                try (OutputStream output = exchange.getResponseBody()) {
+                    output.write(bytes);
+                }
+            }
+        } finally {
+            exchange.close();
+        }
+    }
+
     private static void migrateLegacyChannelSelection(JDA jda, BotState state) throws IOException {
         String legacyChannelId = state.legacyChannelId();
         if (legacyChannelId.isBlank()) return;
@@ -161,5 +276,12 @@ public final class Main {
             if (number > 0) return number;
         } catch (NumberFormatException ignored) {}
         throw new IllegalArgumentException(key + " must be a positive whole number.");
+    }
+
+    private record HealthServer(HttpServer server, ExecutorService executor) {
+        private void stop() {
+            server.stop(0);
+            executor.shutdownNow();
+        }
     }
 }

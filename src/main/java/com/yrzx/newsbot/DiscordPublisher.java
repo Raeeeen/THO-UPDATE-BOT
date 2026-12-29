@@ -113,6 +113,7 @@ public final class DiscordPublisher {
     }
 
     private List<TextChannel> resolveDestinationChannels() throws IOException {
+        // Keep Render's environment-provided map as the baseline; per-guild slash selections override it.
         Map<String, String> routes = new LinkedHashMap<>(configuredChannels);
         routes.putAll(state.channelIds());
         if (routes.isEmpty()) {

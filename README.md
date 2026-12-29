@@ -55,18 +55,21 @@ java -jar .\target\news-translator-bot-1.0.0.jar --once
 
 The default mode keeps polling until you stop it with **Ctrl+C**. If Maven is not on `PATH`, invoke `mvn.cmd` from your Maven `bin` directory. Make sure `JAVA_HOME` points to the root of a JDK 17 installation (not its `bin` directory).
 
-## Deploy to Render
+## Deploy to Render Free
 
-This bot should run on Render as a **Background Worker**, not a Cron Job: it must stay online to receive `/selectchannel` interactions and run the existing five-minute scheduler. The root [`render.yaml`](render.yaml) and [`Dockerfile`](Dockerfile) configure the service and a persistent disk mounted at `/data`.
+The bot runs as a **Web Service**. It starts a lightweight HTTP server on Render's `PORT`; `GET` and `HEAD` requests to `/` and `/health` return `200 ok`. The Blueprint uses `/health` as its health check. See [`render.yaml`](render.yaml) and [`Dockerfile`](Dockerfile).
 
 1. Push the project to a GitHub repository.
 2. In Render, create a **Blueprint** and connect that repository.
-3. Provide `DISCORD_BOT_TOKEN` and `GEMINI_API_KEY` when Render prompts for the values.
-4. Wait for the worker to start, then use `/selectchannel channel:#your-channel` once in each Discord server.
+3. Provide `DISCORD_BOT_TOKEN`, `GEMINI_API_KEY`, and `DISCORD_CHANNEL_MAP` when Render prompts for their values.
+4. In `DISCORD_CHANNEL_MAP`, enter one `guildId=channelId` pair per server, separated by semicolons, for example `guildId1=channelId1;guildId2=channelId2`.
+5. Wait for the service to start, then use `/selectchannel channel:#your-channel` in each server. Runtime selections override the environment map while the service is running.
 
-No channel ID needs to be entered in Render. Each `/selectchannel` choice is stored per server in `/data/bot_state.properties`; the last-posted item is stored in `/data/last_seen.txt`. The persistent disk keeps both files across restarts and deploys. Render persistent disks require a paid service plan. The first deployment can post the currently latest item because `NEWS_POST_LATEST_ON_START` is `true`.
+Render Free has no persistent disk. At startup, if `/data` is missing or not writable, the bot falls back to `.state/` (then `/tmp/yrzx-newsbot/`). Those fallback files are ephemeral. `DISCORD_CHANNEL_MAP` is reloaded from Render's environment after restarts, so configured server routes do not disappear; runtime-only `/selectchannel` changes can be lost on a restart unless they are also present in the map. The last-seen state can also reset, which may cause the current latest item to be posted again after a restart.
 
-If you deploy the always-on Render worker, disable the scheduled GitHub Actions workflow below to avoid two bot instances posting the same update.
+Render Free services spin down after 15 minutes without inbound traffic. To reduce spin-down, create an UptimeRobot **HTTP(s)** monitor for `https://<your-render-service>.onrender.com/health` with a **5-minute** interval. This uses roughly 720 hours in a 30-day month, nearly all of Render's 750 included Free instance hours, and does not make the filesystem persistent. The service can still restart or be suspended if the workspace reaches its usage limit.
+
+If you deploy the Render service, disable the scheduled GitHub Actions workflow below to avoid duplicate announcements.
 
 ## GitHub Actions
 
