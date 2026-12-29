@@ -1,0 +1,81 @@
+name: News bot poll
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: newsbot-poll
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Prepare persistent state directory
+        run: mkdir -p .state
+
+      - name: Restore news state
+        uses: actions/cache/restore@v4
+        with:
+          path: .state
+          key: newsbot-state-${{ github.run_id }}
+          restore-keys: |
+            newsbot-state-
+
+      - name: Build runnable JAR and check latest news
+        shell: bash
+        env:
+          STATE_FILE: .state/last_seen.txt
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODELS: gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite
+          NEWS_TARGET_LANGUAGE: English
+          NEWS_POST_LATEST_ON_START: "true"
+        run: |
+          if [[ -f pom.xml ]]; then
+            mvn --batch-mode -DskipTests package
+            jar_path="$(find target -maxdepth 1 -type f -name '*.jar' \
+              ! -name 'original-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' \
+              | sort | head -n 1)"
+          elif [[ -x ./gradlew ]]; then
+            ./gradlew --no-daemon build -x test
+            jar_path="$(find build/libs -maxdepth 1 -type f -name '*.jar' \
+              ! -name '*-plain.jar' | sort | head -n 1)"
+          elif [[ -f build.gradle || -f build.gradle.kts ]]; then
+            gradle --no-daemon build -x test
+            jar_path="$(find build/libs -maxdepth 1 -type f -name '*.jar' \
+              ! -name '*-plain.jar' | sort | head -n 1)"
+          else
+            echo "No supported Maven or Gradle build file was found."
+            exit 1
+          fi
+
+          if [[ -z "$jar_path" ]]; then
+            echo "Build completed but no runnable JAR was found."
+            exit 1
+          fi
+
+          java -jar "$jar_path" --once
+
+      - name: Save news state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .state
+          key: newsbot-state-${{ github.run_id }}

@@ -1,0 +1,6 @@
+.env
+state.properties
+state.properties.tmp
+.state/
+target/
+*.log

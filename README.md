@@ -1,40 +1,70 @@
-# Yiren Zhixia latest-news translation bot
+# Yiren Zhixia News Translator
 
-This Java bot checks the official [Yiren Zhixia news page](https://yirenzhixia.qq.com/web202611/news.html) and posts the newest card to one Discord channel. It translates the article into English by default and sends article images to Gemini so image-only announcement text is transcribed and translated too. Posts use Discord embeds with a linked translated headline, spaced paragraph/list/bold formatting, article images, and detected video/media links. For video-only articles, the card thumbnail is shown with the video link above it. Very long translations are split across continuation embeds. Exact announcement date-times are rendered as Discord timestamps, interpreted as Asia/Shanghai source time and displayed to each reader in their local time.
+A Java 17 Discord bot that checks the official [Yiren Zhixia news page](https://yirenzhixia.qq.com/web202611/news.html), translates the newest article into English with Gemini, and posts it to a selected Discord text channel.
 
-It only processes the **top/latest item**; it does not backfill the older cards. The last processed news ID is saved in `state.properties` so the same item is not posted again after a restart.
+## Features
+
+- Local mode polls on a schedule every 5 minutes by default.
+- GitHub Actions can run the bot as a one-shot check every 5 minutes.
+- Only the newest card is checked; the bot does not backfill older cards.
+- Article images are sent to Gemini for OCR and translation. Discord posts use embeds with spaced paragraphs, images, detected video links, and a translated headline.
+- Exact announcement date-times are converted to Discord timestamps. The source time is assumed to be Asia/Shanghai; Discord displays it in each reader's local timezone.
+- Gemini is only called when the latest item's ID or cover-image URL changes. The deduplication state is saved only after translation and Discord posting succeed, so failed runs retry later.
+
+## Requirements
+
+- Java 17 or newer
+- Apache Maven
+- A Discord bot and a Gemini API key
 
 ## Configure
 
-Edit `.env` and fill in:
+Copy `.env.example` to `.env`, then fill in the credentials:
 
-- `DISCORD_BOT_TOKEN`: the bot token from Discord Developer Portal → **Bot**.
-- `DISCORD_CHANNEL_ID`: optional. Leave this blank if you want to choose the channel with `/selectchannel` in Discord.
-- `GEMINI_API_KEY`: a Gemini API key from Google AI Studio.
+| Variable | Required | Description |
+| --- | --- | --- |
+| `DISCORD_BOT_TOKEN` | Yes | Bot token from Discord Developer Portal -> Bot. |
+| `DISCORD_CHANNEL_ID` | For GitHub Actions | Target text channel ID. Locally, leave blank and choose a channel with `/selectchannel`. |
+| `GEMINI_API_KEY` | Yes | Gemini API key. |
+| `GEMINI_MODELS` | No | Ordered fallback list; defaults to `gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite`. |
+| `NEWS_TARGET_LANGUAGE` | No | Translation language; defaults to `English`. |
+| `NEWS_POLL_MINUTES` | No | Local scheduled polling interval; defaults to `5`. |
+| `NEWS_POST_LATEST_ON_START` | No | Posts the current latest item when no prior local state exists; defaults to `true`. |
+| `NEWS_TAG_IDS` | No | News categories to poll; defaults to the site's four latest-feed categories. |
+| `NEWS_STATE_FILE` | No | `state.properties` path for the locally selected channel; defaults to `state.properties`. |
+| `STATE_FILE` | No | Deduplication file; defaults to `.state/last_seen.txt`. |
 
-`GEMINI_MODELS` is the ordered fallback list. The bot tries `gemini-helium`, then `gemini-4-hydrogen`, then `gemini-3.5-flash-lite` when a model is unavailable or overloaded. Set `NEWS_TARGET_LANGUAGE` to another language if needed. `NEWS_POST_LATEST_ON_START=true` posts the current newest item once when there is no saved state yet; set it to `false` to use the current item as a baseline and wait for the next new card. `NEWS_POLL_MINUTES` controls how often the page is checked.
+The bot needs **View Channel** and **Send Messages** permissions. After starting locally, use `/selectchannel channel:#your-channel`; the command is restricted to members with **Manage Server** permission. No message-content intent is needed.
 
-Invite the Discord bot to your server with **View Channel** and **Send Messages** permissions. Once the bot is running, use `/selectchannel` and choose the target text channel; only members with **Manage Server** permission can change the destination. The command acknowledges privately, and your selection is saved in `state.properties` so it survives restarts. No message-content intent is needed.
+## Run locally
 
-## Run
-
-Requirements: Java 17+ and Maven.
+From the project folder, build and start the scheduled bot:
 
 ```powershell
-mvn package
-java -jar target/news-translator-bot-1.0.0.jar
+mvn -DskipTests package
+java -jar .\target\news-translator-bot-1.0.0.jar
 ```
 
-Keep the process running (for example, in a terminal or on a small server) for scheduled polling. Do not share or commit `.env`.
+For a one-time check that exits afterward, run:
 
-## GitHub Actions (one-shot poll every five minutes)
+```powershell
+java -jar .\target\news-translator-bot-1.0.0.jar --once
+```
 
-The workflow at `.github/workflows/newsbot.yml` runs `java -jar ... --once` on a five-minute schedule and can also be started manually with **Actions → News bot poll → Run workflow**. It restores and saves `.state/last_seen.txt` through the Actions cache, so a failed translation or Discord post does not advance the stored item and will be retried by a later run.
+The default mode keeps polling until you stop it with **Ctrl+C**. If Maven is not on `PATH`, invoke `mvn.cmd` from your Maven `bin` directory. Make sure `JAVA_HOME` points to the root of a JDK 17 installation (not its `bin` directory).
 
-Add these repository secrets under **Settings → Secrets and variables → Actions → New repository secret**:
+## GitHub Actions
+
+[`.github/workflows/newsbot.yml`](.github/workflows/newsbot.yml) runs `--once` on a five-minute cron and supports manual runs from **Actions -> News bot poll -> Run workflow**. Push the workflow to the repository's default branch to enable the schedule.
+
+Add these repository secrets at **Settings -> Secrets and variables -> Actions -> New repository secret**:
 
 - `DISCORD_BOT_TOKEN`
 - `DISCORD_CHANNEL_ID`
 - `GEMINI_API_KEY`
 
-The channel ID is needed in Actions because the workflow cannot use a channel selection stored only on your local machine. The workflow maps credentials from GitHub's `secrets.*` context and does not hardcode secret values. `.env` remains ignored by Git; if it was committed in the past, remove it from tracking and rotate those credentials.
+The workflow maps these values from `secrets.*`; no credential values are hardcoded in the workflow. `DISCORD_CHANNEL_ID` is required in Actions because the workflow cannot use a channel selection saved on your local machine. The workflow sets `STATE_FILE=.state/last_seen.txt` and restores/saves `.state` with the GitHub Actions cache. If the cache is ever evicted, the first run without state may post the current latest item again.
+
+## Keep credentials private
+
+Do not share or commit `.env`. It is ignored by `.gitignore`; `.env.example` contains blank placeholders only. If credential values were ever committed, remove them from tracking and rotate those credentials.
